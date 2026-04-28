@@ -1,31 +1,50 @@
 # ============================================================
-# Dockerfile - Frontend Angular
-# Experiencia 2 - Introduccion a Herramientas DevOps
+# Dockerfile - Frontend Angular (PRODUCCION)
+# Experiencia 4 - Registries y GitHub Actions
 #
-# IMPORTANTE: Este Dockerfile esta pensado para DESARROLLO.
-# Levanta `ng serve` dentro del contenedor con hot-reload.
+# Mejoras respecto a Experiencia 2:
+#   1) Multi-stage: builder Angular + runtime Nginx
+#   2) Usuario no root (imagen nginx-unprivileged)
+#   3) Imagen final ~25 MB en lugar de ~1.2 GB de `ng serve`
 # ============================================================
 
-# 1) Imagen base Node (Angular CLI necesita Node para compilar)
-FROM node:20-alpine
+# ---------- ETAPA 1: builder ----------
+FROM node:20-alpine AS builder
 
-# 2) Carpeta de trabajo
 WORKDIR /app
 
-# 3) Copiamos package*.json y aprovechamos cache
 COPY package*.json ./
-
-# 4) Instalamos TODAS las dependencias (incluidas dev: Angular CLI)
 RUN npm install
 
-# 5) Copiamos el resto del proyecto
 COPY . .
 
-# 6) Puerto por defecto de `ng serve`
-EXPOSE 4200
+# Build de produccion: genera artefactos estaticos en /app/dist.
+# El nombre exacto de la subcarpeta depende de angular.json (suele ser
+# el nombre del proyecto). Aqui consolidamos en /app/build-output/
+# para que la siguiente etapa los copie a una ruta predecible.
+RUN npm run build && \
+    mkdir -p /app/build-output && \
+    ( cp -r /app/dist/*/browser/* /app/build-output/ 2>/dev/null || \
+    cp -r /app/dist/*/* /app/build-output/ )
 
-# 7) Arrancamos el servidor de desarrollo.
-#    --host 0.0.0.0 permite que el puerto sea accesible desde fuera del contenedor.
-#    --poll 2000    fuerza al compilador a detectar cambios en volumenes montados
-#                    (necesario en Windows/Mac con Docker Desktop).
-CMD ["npm", "run", "start"]
+# ---------- ETAPA 2: runtime ----------
+# Imagen oficial de Nginx en variante `unprivileged`: corre como
+# usuario `nginx` (uid 101) y escucha en el puerto 8080 sin necesitar root.
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+
+LABEL maintainer="curso-devops"
+LABEL descripcion="Frontend Angular - Experiencia 4"
+
+# Configuracion de Nginx para SPA (rutas Angular)
+COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
+
+# Artefactos compilados
+COPY --from=builder --chown=nginx:nginx /app/build-output/ /usr/share/nginx/html/
+
+USER nginx
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/ > /dev/null || exit 1
+
+# El CMD por defecto de la imagen base arranca nginx en foreground.
